@@ -1,0 +1,35 @@
+name: Check for new upstream releases
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start builds for missing versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api 'repos/grafana/grafana/releases?per_page=100' \
+            -q '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          while read -r series; do
+            [ -n "$series" ] || continue
+            latest=$(printf '%s\n' "$tags" | grep -E "^v${series//./\\.}\.[0-9]+$" | sed 's/^v//' | sort -V | tail -1)
+            if [ -z "$latest" ]; then echo "No upstream release found for $series"; continue; fi
+            if gh release view "v$latest-tizen7" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "$latest: already built"
+            elif [ -n "$(gh run list --workflow build.yml --repo "$GITHUB_REPOSITORY" --limit 20 --json displayTitle,status -q ".[] | select(.status != \"completed\" and (.displayTitle | contains(\"Grafana $latest \")))")" ]; then
+              echo "$latest: build already running"
+            else
+              echo "$latest: starting build"
+              gh workflow run build.yml --repo "$GITHUB_REPOSITORY" -f version="$latest"
+            fi
+          done < SERIES
